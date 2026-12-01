@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hbase.procedure2;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +42,14 @@ import org.slf4j.LoggerFactory;
  * the release make no event of their own, so without it a replay could let the next procedure's
  * step run into a lock the recording had seen released (hbase-adhoc-13: the second merge met the
  * catalog janitor's collection still holding the region's lock, and its check ran a step later).
+ * <p>
+ * Nothing a client or a parent receives says that a procedure is done: a client polls, and the
+ * parent's next step stands on the parent's previous one. So the worker completes the procedure's
+ * {@link Procedure#causymFinished} after that last hand-off, and who goes on because the procedure
+ * succeeded waits for it ({@link #await}): a caller {@link ProcedureExecutor#isFinished} tells so
+ * (the reply to a poll, a wait inside the master) and each step of a parent, for the children it
+ * added. A child waits for the sibling that finished before it: its hand-off follows that one's,
+ * and the last child's stands for them all.
  */
 @InterfaceAudience.Private
 final class CausymStep implements Runnable {
@@ -93,6 +102,9 @@ final class CausymStep implements Runnable {
         unclaimed(procedure, step);
       }
       body.run();
+      if (procedure.isFinished()) {
+        procedure.causymFinished.complete(null);
+      }
       return;
     }
     step.procedure = procedure;
@@ -105,8 +117,33 @@ final class CausymStep implements Runnable {
       procedure, step == null ? "no" : "a running");
   }
 
+  /** The step's procedure adds children: its later steps wait for those that succeed. */
+  static void children(Procedure<?> parent, Procedure<?>[] children) {
+    for (Procedure<?> child : children) {
+      child.causymParent = parent;
+    }
+    parent.causymChildren = children;
+  }
+
+  /** The caller goes on because the procedure succeeded: after the hand-off that ended it. */
+  static void await(Procedure<?> procedure) {
+    if (AUTOMATIC && procedure.isSuccess()) {
+      procedure.causymFinished.join();
+    }
+  }
+
   @Override
   public void run() {
+    Procedure<?>[] children = procedure.causymChildren;
+    if (children != null) {
+      for (Procedure<?> child : children) {
+        await(child);
+      }
+      CompletableFuture<Void> last = procedure.causymLastChild.get();
+      if (last != null) {
+        last.join();
+      }
+    }
     try {
       body.run();
     } finally {
@@ -124,7 +161,14 @@ final class CausymStep implements Runnable {
         HANDS.execute(next);
       }
       if (finished) {
+        Procedure<?> parent = procedure.causymParent;
+        CompletableFuture<Void> sibling =
+          parent == null ? null : parent.causymLastChild.getAndSet(procedure.causymFinished);
+        if (sibling != null) {
+          sibling.join();
+        }
         HANDS.execute(FINISHED);
+        procedure.causymFinished.complete(null);
       }
     }
   }

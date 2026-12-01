@@ -1257,7 +1257,14 @@ public class ProcedureExecutor<TEnvironment> {
    * @return true if the procedure execution is finished, otherwise false.
    */
   public boolean isFinished(final long procId) {
-    return !procedures.containsKey(procId);
+    if (procedures.containsKey(procId)) {
+      return false;
+    }
+    CompletedProcedureRetainer<TEnvironment> retainer = completed.get(procId);
+    if (retainer != null) {
+      CausymStep.await(retainer.getProcedure());
+    }
+    return true;
   }
 
   /**
@@ -1937,6 +1944,7 @@ public class ProcedureExecutor<TEnvironment> {
 
     // Submit the new subprocedures
     if (subprocs != null && !procedure.isFailed()) {
+      CausymStep.children(procedure, subprocs);
       submitChildrenProcedures(subprocs);
     }
 

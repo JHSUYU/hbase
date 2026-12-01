@@ -21,7 +21,9 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hadoop.hbase.exceptions.TimeoutIOException;
 import org.apache.hadoop.hbase.metrics.Counter;
 import org.apache.hadoop.hbase.metrics.Histogram;
@@ -141,6 +143,12 @@ public abstract class Procedure<TEnvironment> implements Comparable<Procedure<TE
   private volatile int timeout = NO_TIMEOUT;
   /** Causym: the hand-off its next step stands on, or the step running ({@link CausymStep}). */
   volatile CausymStep causymStep;
+  /** Causym: done once the hand-off that ends its last step is made ({@link CausymStep}). */
+  final CompletableFuture<Void> causymFinished = new CompletableFuture<>();
+  /** Causym: its parent, the children it added last, and the one of them that finished last. */
+  volatile Procedure<?> causymParent;
+  volatile Procedure<?>[] causymChildren;
+  final AtomicReference<CompletableFuture<Void>> causymLastChild = new AtomicReference<>();
   private volatile long lastUpdate;
 
   private volatile byte[] result = null;
